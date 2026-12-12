@@ -1,46 +1,295 @@
 rules_version = '2';
 
+// ===============================================================
+// Assumed Data Model (CareerLens AI + Admin Dashboard)
+// ===============================================================
+//
+// Collection: users/{userId}
+//   Fields: uid, fullName, email, photoUrl?, phoneNumber?, status?,
+//           authProvider?, emailVerified?, lastLoginAt?, lastActivityAt?,
+//           createdAt, updatedAt
+//
+// Collection: adminUsers/{uid}
+//   Server-provisioned allowlist (read-only to owner/admins, never writable by clients)
+//
+// Collection: documents/{documentId}
+//   Fields: userId, type ('resume'|'portfolio'), name, content, createdAt, updatedAt
+//
+// Collection: publicPortfolios/{slug}
+//   Fields: userId, username, content, updatedAt
+//
+// Collection: feedback/{feedbackId}
+//   Fields: feedbackCode, userId, userName, userEmail, contactEmail, rating (1..5),
+//           category, title, message, attachmentUrl, status, adminResponse,
+//           adminResponderId, adminResponderEmail, respondedAt, createdAt, updatedAt
+//
+// Collection: feedbackNotes/{feedbackId}
+//   Private internal admin notes (admins only)
+//
+// Collection: adminReplies/{replyId}
+//   Fields: feedbackId, userId, adminId, adminEmail, message, statusAtReply, createdAt
+//
+// Collection: announcements/{announcementId}
+//   Fields: title, description, category, targetAudience, targetUserId,
+//           status, scheduledFor, expiryDate, createdBy, createdAt, updatedAt
+//
+// Collection: usageEvents/{eventId}
+//   Fields: userId, feature, action, metadata?, createdAt
+//
+// Collection: activityLogs/{logId}
+//   Immutable admin audit trail (update & delete denied)
+//
+// Collection: adminSettings/{settingId}
+//   Admin configuration preferences (admins only)
+// ===============================================================
+
 service cloud.firestore {
   match /databases/{database}/documents {
-    function signedIn() {
+
+    function isAuthenticated() {
       return request.auth != null;
     }
 
-    match /users/{userId} {
-      allow read: if signedIn() && request.auth.uid == userId;
-      allow create: if signedIn()
-        && request.auth.uid == userId
-        && request.resource.data.uid == userId
-        && request.resource.data.keys().hasOnly(['uid', 'fullName', 'email', 'photoUrl', 'createdAt', 'updatedAt']);
-      allow update: if signedIn()
-        && request.auth.uid == userId
-        && request.resource.data.uid == userId
-        && request.resource.data.keys().hasOnly(['uid', 'fullName', 'email', 'photoUrl', 'createdAt', 'updatedAt'])
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['fullName', 'email', 'photoUrl', 'updatedAt']);
-      allow delete: if signedIn() && request.auth.uid == userId;
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
     }
 
+    function isAdmin() {
+      return isAuthenticated() && (
+        request.auth.token.admin == true ||
+        request.auth.token.role == 'admin' ||
+        request.auth.token.role == 'super_admin' ||
+        (
+          exists(/databases/$(database)/documents/adminUsers/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/adminUsers/$(request.auth.uid)).data.active == true
+        )
+      );
+    }
+
+    function isValidHttpsUrl(url) {
+      return url is string && url.size() <= 600 && url.matches('^https://.*');
+    }
+
+    function isValidUserCreate(data, userId) {
+      return data.keys().hasOnly([
+          'uid', 'fullName', 'email', 'photoUrl', 'phoneNumber', 'status',
+          'authProvider', 'emailVerified', 'lastLoginAt', 'lastActivityAt',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasAll(['uid', 'fullName', 'email', 'createdAt', 'updatedAt'])
+        && data.uid == userId
+        && data.fullName is string && data.fullName.size() <= 120
+        && data.email is string && data.email.size() <= 180
+        && (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500))
+        && (!('phoneNumber' in data) || data.phoneNumber == null || (data.phoneNumber is string && data.phoneNumber.size() <= 30))
+        && (!('status' in data) || data.status == 'active')
+        && (!('authProvider' in data) || (data.authProvider is string && data.authProvider.size() <= 60))
+        && (!('emailVerified' in data) || data.emailVerified is bool)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserSelfUpdate() {
+      let data = request.resource.data;
+      return data.keys().hasOnly([
+          'uid', 'fullName', 'email', 'photoUrl', 'phoneNumber', 'status',
+          'authProvider', 'emailVerified', 'lastLoginAt', 'lastActivityAt',
+          'createdAt', 'updatedAt'
+        ])
+        && data.uid == resource.data.uid
+        && data.createdAt == resource.data.createdAt
+        && data.diff(resource.data).affectedKeys().hasOnly([
+          'fullName', 'email', 'photoUrl', 'phoneNumber', 'authProvider',
+          'emailVerified', 'lastLoginAt', 'lastActivityAt', 'updatedAt'
+        ])
+        && data.fullName is string && data.fullName.size() <= 120
+        && data.email is string && data.email.size() <= 180
+        && (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500))
+        && (!('phoneNumber' in data) || data.phoneNumber == null || (data.phoneNumber is string && data.phoneNumber.size() <= 30));
+    }
+
+    function isValidAdminUserUpdate() {
+      let data = request.resource.data;
+      return data.uid == resource.data.uid
+        && data.createdAt == resource.data.createdAt
+        && data.diff(resource.data).affectedKeys().hasOnly(['fullName', 'phoneNumber', 'status', 'updatedAt'])
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
+        && (!('phoneNumber' in data) || data.phoneNumber == null || (data.phoneNumber is string && data.phoneNumber.size() <= 30))
+        && (!('status' in data) || data.status in ['active', 'deactivated', 'suspended']);
+    }
+
+    function isValidFeedbackCreate() {
+      let data = request.resource.data;
+      return data.keys().hasOnly([
+          'feedbackCode', 'userId', 'userName', 'userEmail', 'contactEmail',
+          'rating', 'category', 'title', 'message', 'attachmentUrl', 'status',
+          'adminResponse', 'adminResponderId', 'adminResponderEmail', 'respondedAt',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasAll([
+          'feedbackCode', 'userId', 'userName', 'userEmail', 'rating',
+          'category', 'title', 'message', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.userId == request.auth.uid
+        && data.feedbackCode is string && data.feedbackCode.size() >= 4 && data.feedbackCode.size() <= 40
+        && data.userName is string && data.userName.size() <= 100
+        && data.userEmail is string && data.userEmail.size() <= 180
+        && (data.contactEmail == null || (data.contactEmail is string && data.contactEmail.size() <= 180))
+        && data.rating is int && data.rating >= 1 && data.rating <= 5
+        && data.category in [
+          'General Feedback', 'Bug Report', 'Feature Request', 'UI/UX Improvement',
+          'Resume Builder', 'ATS Analysis', 'Portfolio Generator', 'Career Recommendations', 'Other'
+        ]
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 160
+        && data.message is string && data.message.size() >= 10 && data.message.size() <= 4000
+        && (data.attachmentUrl == null || isValidHttpsUrl(data.attachmentUrl))
+        && data.status == 'New'
+        && data.adminResponse == null
+        && data.adminResponderId == null
+        && data.adminResponderEmail == null
+        && data.respondedAt == null
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFeedbackAdminUpdate() {
+      let data = request.resource.data;
+      return data.userId == resource.data.userId
+        && data.createdAt == resource.data.createdAt
+        && data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'adminResponse', 'adminResponderId', 'adminResponderEmail', 'respondedAt', 'updatedAt'
+        ])
+        && data.status in ['New', 'Under Review', 'In Progress', 'Resolved', 'Rejected']
+        && (data.adminResponse == null || (data.adminResponse is string && data.adminResponse.size() <= 4000));
+    }
+
+    function isValidAnnouncement() {
+      let data = request.resource.data;
+      return data.keys().hasOnly([
+          'title', 'description', 'category', 'targetAudience', 'targetUserId',
+          'status', 'scheduledFor', 'expiryDate', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasAll(['title', 'description', 'category', 'targetAudience', 'status', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 140
+        && data.description is string && data.description.size() >= 2 && data.description.size() <= 1000
+        && data.category in ['Feature Update', 'Maintenance', 'Tip & Guide', 'Security', 'General']
+        && data.targetAudience in ['all', 'active_users', 'new_users', 'specific_user']
+        && (data.targetUserId == null || (data.targetUserId is string && data.targetUserId.size() <= 128))
+        && data.status in ['Draft', 'Published', 'Scheduled', 'Archived'];
+    }
+
+    function isValidUsageEvent() {
+      let data = request.resource.data;
+      return data.keys().hasOnly(['userId', 'feature', 'action', 'metadata', 'createdAt'])
+        && data.keys().hasAll(['userId', 'feature', 'action', 'createdAt'])
+        && data.userId == request.auth.uid
+        && data.feature in [
+          'resume_builder', 'resume_import', 'ats_analysis', 'portfolio_generation',
+          'career_recommendations', 'skill_gap_analysis', 'learning_roadmap', 'targeted_resume'
+        ]
+        && data.action is string && data.action.size() >= 1 && data.action.size() <= 60
+        && (!('metadata' in data) || (data.metadata is map && data.metadata.keys().size() <= 5))
+        && data.createdAt is timestamp;
+    }
+
+    // Users collection (PII isolated to owner or verified admins)
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+      allow create: if isOwner(userId) && isValidUserCreate(request.resource.data, userId);
+      allow update: if (isOwner(userId) && isValidUserSelfUpdate()) || (isAdmin() && isValidAdminUserUpdate());
+      allow delete: if isOwner(userId) || isAdmin();
+    }
+
+    // Server-locked Admin allowlist (never writable from client SDK)
+    match /adminUsers/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+      allow write: if false;
+    }
+
+    // User saved resumes & portfolios
     match /documents/{documentId} {
-      allow read: if signedIn() && resource.data.userId == request.auth.uid;
-      allow create: if signedIn()
+      allow read: if (isAuthenticated() && resource.data.userId == request.auth.uid) || isAdmin();
+      allow create: if isAuthenticated()
         && request.resource.data.userId == request.auth.uid
         && request.resource.data.type in ['resume', 'portfolio']
         && request.resource.data.keys().hasOnly(['userId', 'type', 'name', 'content', 'createdAt', 'updatedAt']);
-      allow update: if signedIn()
+      allow update: if isAuthenticated()
         && resource.data.userId == request.auth.uid
         && request.resource.data.userId == resource.data.userId
         && request.resource.data.type == resource.data.type
         && request.resource.data.keys().hasOnly(['userId', 'type', 'name', 'content', 'createdAt', 'updatedAt'])
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'content', 'updatedAt']);
-      allow delete: if signedIn() && resource.data.userId == request.auth.uid;
+      allow delete: if (isAuthenticated() && resource.data.userId == request.auth.uid) || isAdmin();
     }
 
+    // Public shareable portfolios (explicitly public by design)
     match /publicPortfolios/{slug} {
       allow read: if true;
-      allow create, update: if signedIn()
+      allow create, update: if isAuthenticated()
         && request.resource.data.userId == request.auth.uid
         && request.resource.data.keys().hasOnly(['userId', 'username', 'content', 'updatedAt']);
-      allow delete: if signedIn() && resource.data.userId == request.auth.uid;
+      allow delete: if (isAuthenticated() && resource.data.userId == request.auth.uid) || isAdmin();
+    }
+
+    // User feedback submissions
+    match /feedback/{feedbackId} {
+      allow read: if (isAuthenticated() && resource.data.userId == request.auth.uid) || isAdmin();
+      allow create: if isAuthenticated() && isValidFeedbackCreate();
+      allow update: if isAdmin() && isValidFeedbackAdminUpdate();
+      allow delete: if isAdmin();
+    }
+
+    // Private admin-only internal feedback notes
+    match /feedbackNotes/{feedbackId} {
+      allow read, write: if isAdmin();
+    }
+
+    // Admin replies visible to the feedback owner and admins
+    match /adminReplies/{replyId} {
+      allow read: if (isAuthenticated() && resource.data.userId == request.auth.uid) || isAdmin();
+      allow create: if isAdmin()
+        && request.resource.data.keys().hasOnly(['feedbackId', 'userId', 'adminId', 'adminEmail', 'message', 'statusAtReply', 'createdAt'])
+        && request.resource.data.adminId == request.auth.uid
+        && request.resource.data.message is string
+        && request.resource.data.message.size() >= 1
+        && request.resource.data.message.size() <= 4000;
+      allow update, delete: if false;
+    }
+
+    // Platform announcements
+    match /announcements/{announcementId} {
+      allow read: if isAdmin() || (
+        isAuthenticated() &&
+        resource.data.status in ['Published', 'Scheduled'] &&
+        (
+          resource.data.targetAudience in ['all', 'active_users', 'new_users'] ||
+          (resource.data.targetAudience == 'specific_user' && resource.data.targetUserId == request.auth.uid)
+        )
+      );
+      allow create, update: if isAdmin() && isValidAnnouncement();
+      allow delete: if isAdmin();
+    }
+
+    // Lightweight privacy-safe feature usage telemetry
+    match /usageEvents/{eventId} {
+      allow read: if isAdmin() || (isAuthenticated() && resource.data.userId == request.auth.uid);
+      allow create: if isAuthenticated() && isValidUsageEvent();
+      allow update, delete: if false;
+    }
+
+    // Immutable admin audit trail
+    match /activityLogs/{logId} {
+      allow read: if isAdmin();
+      allow create: if isAdmin()
+        && request.resource.data.adminId == request.auth.uid
+        && request.resource.data.keys().hasAll(['adminId', 'adminEmail', 'action', 'targetType', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['adminId', 'adminEmail', 'action', 'targetType', 'targetId', 'metadata', 'createdAt']);
+      allow update, delete: if false;
+    }
+
+    // Admin settings
+    match /adminSettings/{settingId} {
+      allow read, write: if isAdmin();
     }
   }
 }

@@ -23,6 +23,8 @@ export interface CreateDocumentPayload {
   content: Record<string, any>;
 }
 
+export type AccountStatus = 'active' | 'deactivated' | 'suspended';
+
 /**
  * User profile stored in Firestore: users/{uid}
  */
@@ -31,6 +33,12 @@ export interface UserProfile {
   fullName: string;
   email: string;
   photoUrl?: string;
+  phoneNumber?: string;
+  status?: AccountStatus;
+  authProvider?: string;
+  emailVerified?: boolean;
+  lastLoginAt?: string;
+  lastActivityAt?: string;
   createdAt: string;
   updatedAt: string;
 }

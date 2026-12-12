@@ -4,6 +4,7 @@ import { SavedDocument } from '../../types/documents';
 import { useAuth } from '../../context/AuthContext';
 import { getDocuments, renameDocument } from '../../services/documentService';
 import { calculateProgress } from '../../utils/progressCalculator';
+import { UserAnnouncementsBanner } from '../announcements/UserAnnouncementsBanner';
 import {
   AlertCircle,
   CheckCircle2,
@@ -175,6 +176,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   return (
     <div className="space-y-6 text-slate-100 font-sans pb-12 animate-fadeIn">
+      <UserAnnouncementsBanner />
+
       <div className="bg-gradient-to-r from-slate-900 via-blue-950/50 to-slate-900 border border-slate-800 rounded-3xl p-6 md:p-8 flex flex-col md:flex-row items-start md:items-center justify-between gap-6 shadow-2xl">
         <div className="space-y-3">
           <span className="inline-flex items-center gap-2 px-3 py-1 bg-emerald-500/10 border border-emerald-500/30 rounded-full text-xs font-mono text-emerald-400"><CheckCircle2 size={14} /> Firebase cloud storage</span>

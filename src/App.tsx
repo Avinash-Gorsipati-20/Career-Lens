@@ -23,7 +23,10 @@ import { AuthModal } from './components/auth/AuthModal';
 import { IntegrationPanel } from './components/widgets/IntegrationPanel';
 import { AtsScoreCheckerModal } from './components/widgets/AtsScoreCheckerModal';
 import { DocumentNameModal } from './components/documents/DocumentNameModal';
-import { Eye, Edit3 } from 'lucide-react';
+import { AdminRoot } from './components/admin/AdminRoot';
+import { FeedbackFloatingWidget } from './components/feedback/FeedbackFloatingWidget';
+import { trackFeatureUsage } from './services/analyticsService';
+import { Eye, Edit3, ShieldAlert, LogOut } from 'lucide-react';
 import { pdfService } from './services/pdfService';
 import {
   createDocument,
@@ -51,7 +54,7 @@ const isResumeData = (value: unknown): value is ResumeData => Boolean(
 );
 
 const MainAppContent: React.FC = () => {
-  const { user, isAuthenticated, setProfilePhotoUrl } = useAuth();
+  const { user, isAuthenticated, setProfilePhotoUrl, logout } = useAuth();
   const { theme } = useTheme();
   const {
     resumeData,
@@ -94,7 +97,43 @@ const MainAppContent: React.FC = () => {
     }
   }, [resumeData.personal.profilePhoto, updatePersonal, user?.avatarUrl]);
 
+  useEffect(() => {
+    if (!isAuthenticated || !user || user.status === 'suspended' || user.status === 'deactivated') return;
+    if (activeTab === 'career') void trackFeatureUsage('career_recommendations', 'opened');
+    if (activeTab === 'roadmap') {
+      void trackFeatureUsage('skill_gap_analysis', 'opened');
+      void trackFeatureUsage('learning_roadmap', 'opened');
+    }
+    if (activeTab === 'targeted') void trackFeatureUsage('targeted_resume', 'opened');
+  }, [activeTab, isAuthenticated, user]);
+
   if (!isAuthenticated || !user) return <GoogleLoginPage />;
+
+  if (user.status === 'suspended' || user.status === 'deactivated') {
+    return (
+      <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4">
+        <div className="max-w-md w-full bg-slate-900 border border-rose-500/40 rounded-3xl p-7 text-center space-y-4 shadow-2xl">
+          <div className="mx-auto w-12 h-12 rounded-2xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center text-rose-400">
+            <ShieldAlert size={24} />
+          </div>
+          <h1 className="text-xl font-extrabold text-white">
+            Account {user.status === 'suspended' ? 'Suspended' : 'Deactivated'}
+          </h1>
+          <p className="text-xs text-slate-300 leading-relaxed">
+            Your CareerLens AI account ({user.email}) is currently {user.status}. Please contact an administrator if you believe this is an error.
+          </p>
+          <button
+            type="button"
+            onClick={() => void logout()}
+            className="w-full py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold inline-flex items-center justify-center gap-2"
+          >
+            <LogOut size={15} />
+            <span>Sign Out</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const showNotice = (tone: 'success' | 'error', message: string) => {
     setNotice({ tone, message });
@@ -127,6 +166,11 @@ const MainAppContent: React.FC = () => {
       try {
         await updateDocument(user.id, activeDocument.id, currentContent(type));
         if (type === 'portfolio') await publishPortfolio(user.id, getPortfolioSlug(resumeData.personal.fullName), currentContent(type));
+        void trackFeatureUsage(
+          type === 'resume' ? 'resume_builder' : 'portfolio_generation',
+          'saved',
+          type === 'resume' ? { templateId: selectedTemplate } : { templateId: portfolioSettings.templateId }
+        );
         showNotice('success', `${type === 'resume' ? 'Resume' : 'Portfolio'} saved successfully`);
       } catch (error) {
         console.error('Unable to save document:', error);
@@ -168,6 +212,11 @@ const MainAppContent: React.FC = () => {
       if (nameDialog.type === 'portfolio') {
         await publishPortfolio(user.id, getPortfolioSlug(resumeData.personal.fullName), content);
       }
+      void trackFeatureUsage(
+        nameDialog.type === 'resume' ? 'resume_builder' : 'portfolio_generation',
+        'created',
+        nameDialog.type === 'resume' ? { templateId: selectedTemplate } : { templateId: portfolioSettings.templateId }
+      );
       setNameDialog(null);
       showNotice('success', `${nameDialog.type === 'resume' ? 'Resume' : 'Portfolio'} saved successfully`);
     } catch (error) {
@@ -258,7 +307,10 @@ const MainAppContent: React.FC = () => {
         onClear={() => { clearData(); setActiveDocument({ id: null, type: null }); }}
         onImportJson={json => { const result = importFromJson(json); if (!result.success) showNotice('error', result.error || 'Unable to import resume data.'); }}
         onOpenIntegration={() => setIsIntegrationOpen(true)}
-        onOpenAtsChecker={() => setIsAtsCheckerOpen(true)}
+        onOpenAtsChecker={() => {
+          setIsAtsCheckerOpen(true);
+          void trackFeatureUsage('ats_analysis', 'checked');
+        }}
         onOpenAuthModal={() => setIsAuthOpen(true)}
         onSaveDocument={() => void saveCurrentDocument()}
         onSaveDocumentAs={saveCurrentDocumentAs}
@@ -278,7 +330,10 @@ const MainAppContent: React.FC = () => {
           onOpenCodeImport={() => setIsCodeImportOpen(true)}
           onOpenGuidedInput={() => setIsGuidedInputOpen(true)}
           onOpenIntegration={() => setIsIntegrationOpen(true)}
-          onOpenAtsChecker={() => setIsAtsCheckerOpen(true)}
+          onOpenAtsChecker={() => {
+            setIsAtsCheckerOpen(true);
+            void trackFeatureUsage('ats_analysis', 'checked');
+          }}
         />}
         {activeTab === 'resume' && <div className="space-y-6 animate-fadeIn">
           <ProgressTracker resumeData={resumeData} />
@@ -294,18 +349,24 @@ const MainAppContent: React.FC = () => {
       </main>
 
       <AuthModal isOpen={isAuthOpen} onClose={() => setIsAuthOpen(false)} />
-      <ResumeImportModal isOpen={isImportOpen} onClose={() => setIsImportOpen(false)} onImportComplete={data => { importFromJson(JSON.stringify(data)); setActiveDocument({ id: null, type: null }); }} />
+      <ResumeImportModal isOpen={isImportOpen} onClose={() => setIsImportOpen(false)} onImportComplete={data => { importFromJson(JSON.stringify(data)); setActiveDocument({ id: null, type: null }); void trackFeatureUsage('resume_import', 'imported'); }} />
       <CodeImportModal isOpen={isCodeImportOpen} onClose={() => setIsCodeImportOpen(false)} onImportSuccess={text => updateSummary(text.slice(0, 300))} />
       <GuidedInputModal isOpen={isGuidedInputOpen} onClose={() => setIsGuidedInputOpen(false)} onAddSkills={skills => skills.forEach(skill => addSkill(skill))} />
       <IntegrationPanel resumeData={resumeData} isOpen={isIntegrationOpen} onClose={() => setIsIntegrationOpen(false)} />
       <AtsScoreCheckerModal resumeData={resumeData} isOpen={isAtsCheckerOpen} onClose={() => setIsAtsCheckerOpen(false)} onAddSkill={skill => addSkill(skill)} />
       {nameDialog && <DocumentNameModal isOpen type={nameDialog.type} mode={nameDialog.mode} isSaving={isSaving} onClose={() => setNameDialog(null)} onConfirm={createNamedDocument} />}
+      <FeedbackFloatingWidget />
     </div>
   );
 };
 
 export const App: React.FC = () => {
-  const pathSlug = typeof window !== 'undefined' ? window.location.pathname.match(/^\/([a-z0-9]+(?:-[a-z0-9]+)*)\/?$/i)?.[1] : null;
+  const pathname = typeof window !== 'undefined' ? window.location.pathname : '/';
+  if (/^\/admin(\/.*)?$/i.test(pathname)) {
+    return <AdminRoot />;
+  }
+
+  const pathSlug = pathname.match(/^\/([a-z0-9]+(?:-[a-z0-9]+)*)\/?$/i)?.[1] || null;
   return <ThemeProvider><AuthProvider>{pathSlug && pathSlug !== 'dashboard' ? <PublicPortfolioView slug={pathSlug} /> : <MainAppContent />}</AuthProvider></ThemeProvider>;
 };
 

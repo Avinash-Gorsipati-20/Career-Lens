@@ -26,11 +26,29 @@ const timestampToIso = (value: any): string => {
   return new Date(0).toISOString();
 };
 
+const optionalTimestampToIso = (value: any): string | undefined => {
+  if (!value) return undefined;
+  if (value?.toDate) return value.toDate().toISOString();
+  if (typeof value === 'string') return value;
+  return undefined;
+};
+
+const resolveAuthProvider = (firebaseUser: FirebaseUser): string => {
+  const providerId = firebaseUser.providerData?.[0]?.providerId;
+  return providerId || 'password';
+};
+
 const toUserProfile = (data: any): UserProfile => ({
   uid: data.uid,
   fullName: data.fullName || '',
   email: data.email || '',
   ...(data.photoUrl ? { photoUrl: data.photoUrl } : {}),
+  ...(data.phoneNumber ? { phoneNumber: data.phoneNumber } : {}),
+  status: data.status || 'active',
+  ...(data.authProvider ? { authProvider: data.authProvider } : {}),
+  ...(typeof data.emailVerified === 'boolean' ? { emailVerified: data.emailVerified } : {}),
+  ...(optionalTimestampToIso(data.lastLoginAt) ? { lastLoginAt: optionalTimestampToIso(data.lastLoginAt) } : {}),
+  ...(optionalTimestampToIso(data.lastActivityAt) ? { lastActivityAt: optionalTimestampToIso(data.lastActivityAt) } : {}),
   createdAt: timestampToIso(data.createdAt),
   updatedAt: timestampToIso(data.updatedAt)
 });
@@ -41,12 +59,19 @@ export const ensureUserProfile = async (firebaseUser: FirebaseUser): Promise<Use
   const reference = doc(database, USERS_COLLECTION, firebaseUser.uid);
   const existing = await getDoc(reference);
   const fullName = firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'User';
+  const authProvider = resolveAuthProvider(firebaseUser);
+  const emailVerified = Boolean(firebaseUser.emailVerified);
 
   if (!existing.exists()) {
     const profile: Record<string, unknown> = {
       uid: firebaseUser.uid,
       fullName,
       email: firebaseUser.email || '',
+      status: 'active',
+      authProvider,
+      emailVerified,
+      lastLoginAt: serverTimestamp(),
+      lastActivityAt: serverTimestamp(),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp()
     };
@@ -56,6 +81,10 @@ export const ensureUserProfile = async (firebaseUser: FirebaseUser): Promise<Use
     await updateDoc(reference, {
       fullName,
       email: firebaseUser.email || '',
+      authProvider,
+      emailVerified,
+      lastLoginAt: serverTimestamp(),
+      lastActivityAt: serverTimestamp(),
       updatedAt: serverTimestamp()
     });
   }
@@ -72,7 +101,7 @@ export const getUserProfile = async (uid: string): Promise<UserProfile | null> =
 
 export const updateUserProfile = async (
   uid: string,
-  updates: Pick<Partial<UserProfile>, 'fullName' | 'photoUrl'>
+  updates: Pick<Partial<UserProfile>, 'fullName' | 'photoUrl' | 'phoneNumber'>
 ): Promise<void> => {
   requireProfileOwner(uid);
   const cleanUpdates = Object.fromEntries(

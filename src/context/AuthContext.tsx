@@ -33,13 +33,19 @@ export interface AuthContextType extends AuthState {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
-const mapFirebaseUser = (firebaseUser: FirebaseUser, photoUrl?: string): User => ({
+const mapFirebaseUser = (
+  firebaseUser: FirebaseUser,
+  profile?: { photoUrl?: string; phoneNumber?: string; status?: 'active' | 'deactivated' | 'suspended'; authProvider?: string }
+): User => ({
   id: firebaseUser.uid,
   email: firebaseUser.email || '',
   name: firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'User',
-  avatarUrl: photoUrl || firebaseUser.photoURL || undefined,
+  avatarUrl: profile?.photoUrl || firebaseUser.photoURL || undefined,
+  phoneNumber: profile?.phoneNumber,
+  status: profile?.status || 'active',
+  emailVerified: firebaseUser.emailVerified,
   createdAt: firebaseUser.metadata?.creationTime || new Date().toISOString(),
-  provider: 'firebase'
+  provider: profile?.authProvider || firebaseUser.providerData?.[0]?.providerId || 'firebase'
 });
 
 const authErrorMessage = (error: any, fallback: string) => {
@@ -79,7 +85,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       try {
         const profile = await ensureUserProfile(firebaseUser);
-        setUser(mapFirebaseUser(firebaseUser, profile.photoUrl));
+        setUser(mapFirebaseUser(firebaseUser, profile));
         setAuthError(null);
       } catch (error) {
         // Authentication remains valid; document requests provide their own error feedback.
